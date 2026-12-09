@@ -761,6 +761,8 @@ html:not([data-page="charts"]) #chartpage { display: none; }
              { USDT: [["0xf55BEC9cafDbE8730f096Aa55dad6D22d44099Df", 6]], USDC: [["0x06eFdBFf2a14a7c8E15944D1F4A48F9F95F663A4", 6]] }),
     ink:   evm("Ink", "ETH", "ethereum", "#7132f5", "https://rpc-gel.inkonchain.com", "https://explorer.inkonchain.com/address/",
              { USDC: [["0x2D270e6886d130D724215A266106e6832161EAEd", 6]] }),
+    // Robinhood Chain (Arbitrum Orbit L2, chain id 4663). Gas is ETH; home of tokens like PONS.
+    robin: evm("Robinhood Chain", "ETH", "ethereum", "#2fbf71", "https://rpc.mainnet.chain.robinhood.com", "https://robinhoodchain.blockscout.com/address/"),
     world: evm("World Chain", "ETH", "ethereum", "#2b2b2b", "https://worldchain-mainnet.g.alchemy.com/public", "https://worldscan.org/address/",
              { USDC: [["0x79A02482A880bCe3F13E09da970dC34dB4cD24D1", 6]] }),
     sei:   evm("Sei", "SEI", "sei-network", "#9b1c2e", "https://evm-rpc.sei-apis.com", "https://seiscan.io/address/",
@@ -949,7 +951,7 @@ html:not([data-page="charts"]) #chartpage { display: none; }
     op: ["optimistic-ethereum", "optimism"], pol: ["polygon-pos", "polygon"], avax: ["avalanche", "avalanche"], hype: ["hyperevm", "hyperevm"],
     monad: ["monad", "monad"], plasma: ["plasma", "plasma"], uni: ["unichain", "unichain"], sonic: ["sonic", "sonic"],
     bera: ["berachain", "berachain"], linea: ["linea", "linea"], zksync: ["zksync", "zksync"], scroll: ["scroll", "scroll"],
-    ink: ["ink", "ink"], world: ["world-chain", "worldchain"], sei: ["sei-v2", "seiv2"], mantle: ["mantle", "mantle"],
+    ink: ["ink", "ink"], robin: ["robinhood", "robinhood"], world: ["world-chain", "worldchain"], sei: ["sei-v2", "seiv2"], mantle: ["mantle", "mantle"],
     blast: ["blast", "blast"], celo: ["celo", "celo"], gnosis: ["xdai", "gnosischain"], cronos: ["cronos", "cronos"],
     opbnb: ["opbnb", "opbnb"], xlayer: ["x-layer", "xlayer"], sol: ["solana", "solana"], trx: ["tron", "tron"],
     ronin: ["ronin", "ronin"], ftm: ["fantom", "fantom"], glmr: ["moonbeam", "moonbeam"], kava: ["kava", "kava"],
@@ -1070,15 +1072,36 @@ html:not([data-page="charts"]) #chartpage { display: none; }
     const sums = {};
     map.forEach(([sym, dec], i) => { const h = res[i + 2]; if (h && h !== "0x") sums[sym] = (sums[sym] || 0) + units(h, dec); });
     for (const [sym, v] of Object.entries(sums)) lines.push(token(key, sym, v));
-    // Other tokens. When scanning all networks, skip ones this address has never used (no coin, no transactions).
+    // Other tokens. When scanning all networks, skip ones this address has never used (no coin, no transactions)
+    // unless the network's explorer says it holds tokens there: airdropped / received-only tokens leave no trace on the account itself.
     const used = BigInt(res[0] || 0) > 0n || BigInt(res[1] || 0) > 0n || Object.values(sums).some(v => v > 0);
-    if (always || used) {
-      try {
-        const skip = new Set([...Object.values(c.tokens).flat().map(([to]) => to.toLowerCase()), ...(NATIVE_ERC20[key] ? [NATIVE_ERC20[key]] : [])]);
-        lines.push(...await labelTokens(key, await scanEvmTokens(key, addr, skip), lower));
-      } catch (e) { lines.dxError = e.message; }
+    let bs = null;
+    if (!always && !used) {
+      bs = await blockscoutTokens(key, addr);
+      if (!bs || !bs.length) return lines;
     }
+    try {
+      const skip = new Set([...Object.values(c.tokens).flat().map(([to]) => to.toLowerCase()), ...(NATIVE_ERC20[key] ? [NATIVE_ERC20[key]] : [])]);
+      const [found, extra] = await Promise.all([scanEvmTokens(key, addr, skip), bs || blockscoutTokens(key, addr)]);
+      // Tokens the explorer knows about but CoinGecko's list doesn't (shown only if they have a real market, see labelTokens)
+      const have = new Set(found.map(t => t.address.toLowerCase()));
+      for (const t of extra || []) { const a = t.address.toLowerCase(); if (!have.has(a) && !skip.has(a)) { have.add(a); found.push(t); } }
+      lines.push(...await labelTokens(key, found, lower));
+    } catch (e) { lines.dxError = e.message; }
     return lines;
+  }
+  // Every ERC-20 an address holds, from the network's Blockscout explorer (one request, no token list needed). null if unavailable.
+  async function blockscoutTokens(key, addr) {
+    const base = BLOCKSCOUT[key];
+    if (!base) return null;
+    const j = await fetchJSON(`${base}/api/v2/addresses/${addr}/token-balances`, { notFoundOk: true }).catch(() => null);
+    if (!Array.isArray(j)) return null;
+    return j.filter(x => x && x.token && x.token.type === "ERC-20" && x.value && x.value !== "0" && EVM_RE.test(x.token.address_hash || x.token.address || ""))
+      .map(x => {
+        const t = x.token, decimals = Number(t.decimals) || 0;
+        return { address: t.address_hash || t.address, symbol: t.symbol, name: t.name, decimals, logoURI: t.icon_url || undefined,
+                 amount: units(x.value, decimals), listed: false };
+      }).filter(t => t.amount > 0);
   }
 
   // ---------- Substrate (Polkadot, Bittensor): read System.Account straight from chain storage ----------
@@ -2178,6 +2201,7 @@ html:not([data-page="charts"]) #chartpage { display: none; }
     zksync: "https://zksync.blockscout.com", scroll: "https://scroll.blockscout.com", celo: "https://celo.blockscout.com",
     ink: "https://explorer.inkonchain.com", mode: "https://explorer.mode.network", uni: "https://unichain.blockscout.com",
     world: "https://worldchain-mainnet.explorer.alchemy.com", etc: "https://etc.blockscout.com",
+    robin: "https://robinhoodchain.blockscout.com",
   }; // checked Nov 2026: Zora 404, Mantle 502, Manta timeout, Metis no CORS — left out
   // Etherscan API V2 chains on the free tier (BNB Chain, Base, OP, Avalanche and Gnosis are paid-only there)
   const ES_IDS = { eth: 1, pol: 137, arb: 42161, linea: 59144, celo: 42220, frax: 252, mantle: 5000, taiko: 167000, world: 480, sonic: 146,
@@ -2723,18 +2747,25 @@ html:not([data-page="charts"]) #chartpage { display: none; }
     busy = true;
     $("refresh").classList.add("spin");
     wallets.forEach(w => { balances[w.id] = { ...(balances[w.id] || {}), loading: true }; });
-    render();
-    const priceJob = getPrices().then(() => { priceError = null; }).catch(e => { priceError = e.message; });
-    const marketJob = getMarkets().catch(() => {}); // logos + sparklines are nice-to-have; keep the cached ones on failure
-    await Promise.all([priceJob, marketJob, ...wallets.map(loadOne)]);
-    injectDex();
-    $("pricestatus").textContent = priceError ? "Prices: " + priceError : "";
-    lastUpdated = new Date();
-    recordHistory();
-    saveCache();
-    busy = false;
-    $("refresh").classList.remove("spin");
-    render();
+    // try/finally: an error anywhere must not leave busy stuck on, or every later refresh (manual and every 2 min) is skipped
+    try {
+      render();
+      const priceJob = getPrices().then(() => { priceError = null; }).catch(e => { priceError = e.message; });
+      const marketJob = getMarkets().catch(() => {}); // logos + sparklines are nice-to-have; keep the cached ones on failure
+      await Promise.all([priceJob, marketJob, ...wallets.map(loadOne)]);
+      injectDex();
+      $("pricestatus").textContent = priceError ? "Prices: " + priceError : "";
+      lastUpdated = new Date();
+      recordHistory();
+      saveCache();
+    } catch (e) {
+      console.error("[refresh]", e);
+      toast("Refresh hit an error: " + e.message);
+    } finally {
+      busy = false;
+      $("refresh").classList.remove("spin");
+    }
+    try { render(); } catch (e) { console.error("[render]", e); }
     loadLong(range);
   }
   async function loadOne(w) {
@@ -2745,7 +2776,7 @@ html:not([data-page="charts"]) #chartpage { display: none; }
     } catch (e) {
       balances[w.id] = { ...(balances[w.id] || {}), loading: false, error: e.message };
     }
-    render();
+    try { render(); } catch (e) { console.error("[render]", e); }
   }
 
   // ---------- Events ----------

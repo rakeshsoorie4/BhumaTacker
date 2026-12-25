@@ -54,6 +54,8 @@ export function walletStore(uid) {
       return snap.docs.map(d => ({ id: d.id, chain: d.get("chain"), addr: d.get("addr"), label: d.get("label") || "" }));
     },
     add: w => setDoc(doc(col, w.id), { chain: w.chain, addr: w.addr, label: w.label || "", createdAt: serverTimestamp() }),
+    // Changes addr/label only; merge keeps createdAt, so the wallet keeps its place in the list
+    update: w => setDoc(doc(col, w.id), { addr: w.addr, label: w.label || "" }, { merge: true }),
     remove: id => deleteDoc(doc(col, id)),
   };
 }
